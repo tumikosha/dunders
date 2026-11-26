@@ -13,12 +13,16 @@ ASCII art reusing the file-manager's existing converter
 (:func:`dunders.fm.image_viewer.image_to_ascii`). Image-free documents keep
 the plain ``MarkdownViewer`` (and its TOC), so nothing regresses.
 
-A toolbar exposes two toggles, mirrored as focus-scoped commands:
+A toolbar exposes three toggles, mirrored as focus-scoped commands (each
+button label names its hotkey):
 
 - **Raw / Rendered** (``t``) — flip between the rendered document and the
   original Markdown source (a scrollable read-only view).
 - **Contents** (``c``) — show/hide the heading outline (only meaningful for
   the plain ``MarkdownViewer``; a no-op in image / raw mode).
+- **Wrap** (``w``) — soft-wrap long lines (on by default). Affects the raw
+  source (including the lazy huge-file view) and fenced code blocks in the
+  interactive render; prose paragraphs always wrap.
 
 :func:`looks_markdown` and :func:`split_markdown_blocks` are pure helpers that
 unit-test in isolation.
@@ -283,6 +287,19 @@ class MarkdownViewerContent(WindowContent):
         width: 1fr;
         padding: 0 1;
     }
+    /* Word wrap off: the raw source keeps its natural width and scrolls
+       horizontally instead of folding. */
+    MarkdownViewerContent.-nowrap .md-raw {
+        overflow-x: auto;
+    }
+    MarkdownViewerContent.-nowrap .md-source {
+        width: auto;
+    }
+    /* Word wrap on: fenced code blocks fold instead of being clipped (Textual
+       sizes the fence label to its content and hides the overflow). */
+    MarkdownViewerContent.-wrap MarkdownFence > Label {
+        width: 1fr;
+    }
     """
 
     def __init__(
@@ -299,6 +316,7 @@ class MarkdownViewerContent(WindowContent):
         self._display_name = name
         self._show_toc = False
         self._raw_mode = False
+        self._wrap = True
         self._viewer: MarkdownViewer | None = None
         self._rendered = None  # built on mount
         self._source_text: str | None = None  # None only for the un-read huge file
@@ -349,7 +367,7 @@ class MarkdownViewerContent(WindowContent):
         # a Static with markup disabled so source text containing markup-like
         # tokens (e.g. "[/]") can't raise MarkupError.
         if self._tier == "lazy":
-            self._raw_view = _LazyTextView(self._make_lazy_source())
+            self._raw_view = _LazyTextView(self._make_lazy_source(), wrap=True)
         else:
             self._raw_view = VerticalScroll(
                 Static(self._source_text, classes="md-source", markup=False),
@@ -367,13 +385,25 @@ class MarkdownViewerContent(WindowContent):
         self._rendered = None  # built in compose (eager) or on first toggle (lazy)
 
         self._raw_btn = _ToolbarButton(
-            "[ Rendered ]" if self._raw_mode else "[ Raw ]",
-            on_press=self._toggle_raw,
+            self._raw_label(), on_press=self._toggle_raw
         )
         self._raw_btn.id = "md-raw-toggle"
-        self._toc_btn = _ToolbarButton("[ Contents ]", on_press=self._toggle_toc)
+        self._toc_btn = _ToolbarButton(self._toc_label(), on_press=self._toggle_toc)
         self._toc_btn.id = "md-toc-toggle"
+        self._wrap_btn = _ToolbarButton(self._wrap_label(), on_press=self._toggle_wrap)
+        self._wrap_btn.id = "md-wrap-toggle"
+        self.add_class("-wrap")
         self._fill_timer = None
+
+    # Toolbar labels name their hotkey so the keys are discoverable.
+    def _raw_label(self) -> str:
+        return "[ Rendered (t) ]" if self._raw_mode else "[ Raw (t) ]"
+
+    def _toc_label(self) -> str:
+        return "[ Hide TOC (c) ]" if self._show_toc else "[ Contents (c) ]"
+
+    def _wrap_label(self) -> str:
+        return "[ Wrap: on (w) ]" if self._wrap else "[ Wrap: off (w) ]"
 
     def _choose_tier(self) -> str:
         if self._byte_size > _HUGE_CAP:
@@ -425,6 +455,7 @@ class MarkdownViewerContent(WindowContent):
             # TOC only exists for the plain interactive MarkdownViewer.
             if self._tier == "interactive" and not self._has_images:
                 yield self._toc_btn
+            yield self._wrap_btn
         yield self._raw_view
         if self._rendered is not None:
             yield self._rendered
@@ -535,6 +566,10 @@ class MarkdownViewerContent(WindowContent):
     def show_toc(self) -> bool:
         return self._show_toc
 
+    @property
+    def wrap(self) -> bool:
+        return self._wrap
+
     def _update_subtitle(self) -> None:
         if self._source_text is not None:
             lines = self._source_text.count("\n") + 1
@@ -564,7 +599,7 @@ class MarkdownViewerContent(WindowContent):
         self._raw_view.display = self._raw_mode
         if self._rendered is not None:
             self._rendered.display = not self._raw_mode
-        self._raw_btn.set_label("[ Rendered ]" if self._raw_mode else "[ Raw ]")
+        self._raw_btn.set_label(self._raw_label())
         visible = self._raw_view if self._raw_mode else self._rendered
         if visible is not None:
             visible.focus()
@@ -577,9 +612,15 @@ class MarkdownViewerContent(WindowContent):
             return
         self._show_toc = not self._show_toc
         self._viewer.show_table_of_contents = self._show_toc
-        self._toc_btn.set_label(
-            "[ Hide TOC ]" if self._show_toc else "[ Contents ]"
-        )
+        self._toc_btn.set_label(self._toc_label())
+
+    def _toggle_wrap(self) -> None:
+        self._wrap = not self._wrap
+        self.set_class(self._wrap, "-wrap")
+        self.set_class(not self._wrap, "-nowrap")
+        if isinstance(self._raw_view, _LazyTextView):
+            self._raw_view.wrap = self._wrap
+        self._wrap_btn.set_label(self._wrap_label())
 
     def get_commands(self) -> list[WindowCommand]:
         return [
@@ -594,6 +635,12 @@ class MarkdownViewerContent(WindowContent):
                 label="Toggle Contents",
                 handler=self._toggle_toc,
                 hotkey="c",
+            ),
+            WindowCommand(
+                id="markdown.toggle_wrap",
+                label="Toggle Word Wrap",
+                handler=self._toggle_wrap,
+                hotkey="w",
             ),
         ]
 
@@ -620,9 +667,31 @@ class _LazyTextView(ScrollView):
         Binding("end",      "scroll_end",       show=False),
     ]
 
-    def __init__(self, source: LineSource) -> None:
+    def __init__(self, source: LineSource, *, wrap: bool = False) -> None:
         super().__init__()
         self._source = source
+        self._wrap = wrap
+        self._wrap_cache: tuple[tuple, list[Text]] | None = None
+        self._resize_canvas()
+
+    @property
+    def wrap(self) -> bool:
+        return self._wrap
+
+    @wrap.setter
+    def wrap(self, value: bool) -> None:
+        value = bool(value)
+        if value == self._wrap:
+            return
+        self._wrap = value
+        self._wrap_cache = None
+        self._resize_canvas()
+        if value:
+            self.scroll_to(0, self.scroll_offset.y, animate=False)
+        self.refresh()
+
+    def on_resize(self) -> None:
+        self._wrap_cache = None
         self._resize_canvas()
 
     @property
@@ -631,13 +700,53 @@ class _LazyTextView(ScrollView):
 
     def _resize_canvas(self) -> None:
         rows = max(1, self._source.line_count())
-        self.virtual_size = Size(max(1, self._longest_sampled()), rows)
+        if self._wrap:
+            # Wrapped: scroll by source line (the top row is always the start of
+            # a line), no horizontal extent. The extra height-1 rows let the
+            # last line reach the top so its wrapped tail is always reachable.
+            self.virtual_size = Size(
+                max(1, self.size.width), rows + max(0, self.size.height - 1)
+            )
+        else:
+            self.virtual_size = Size(max(1, self._longest_sampled()), rows)
 
     def _longest_sampled(self) -> int:
         # Width from a small prefix sample; horizontal scroll covers the rest.
         return max((len(self._source.line(i)) for i in range(min(200, self._source.line_count()))), default=1)
 
+    def _wrapped_rows(self) -> list[Text]:
+        """Display rows for the visible screen in wrap mode, starting at the
+        source line at the scroll offset. Only visible lines are wrapped; a
+        line is clipped to ``width*height`` chars first so a giant one-line
+        file can't stall the wrap."""
+        width = max(1, self.size.width)
+        height = max(1, self.size.height)
+        top = int(self.scroll_offset.y)
+        count = self._source.line_count()
+        key = (top, width, height, count)
+        if self._wrap_cache is not None and self._wrap_cache[0] == key:
+            return self._wrap_cache[1]
+        rows: list[Text] = []
+        i = top
+        console = self.app.console
+        while len(rows) < height and i < count:
+            line = self._source.line(i)[: width * height]
+            if line:
+                rows.extend(Text(line).wrap(console, width, overflow="fold"))
+            else:
+                rows.append(Text(""))
+            i += 1
+        rows = rows[:height]
+        self._wrap_cache = (key, rows)
+        return rows
+
     def render_line(self, y: int) -> Strip:
+        if self._wrap:
+            rows = self._wrapped_rows()
+            if y >= len(rows):
+                return Strip([]).adjust_cell_length(self.size.width, self.rich_style)
+            strip = Strip(rows[y].render(self.app.console))
+            return strip.adjust_cell_length(self.size.width, self.rich_style)
         idx = int(self.scroll_offset.y) + y
         if idx < 0 or idx >= self._source.line_count():
             return Strip([])

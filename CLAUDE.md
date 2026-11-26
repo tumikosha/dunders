@@ -129,6 +129,10 @@ NC-style panels and file ops, built on top of `windowing`.
     source); Contents (`c`) shows/hides the heading outline (only for the plain
     `MarkdownViewer` — the composed image renderer has no aggregated TOC,
     so that button is omitted and `viewer` is `None`, surface via `document`).
+    Wrap (`w`, on by default) soft-wraps the raw source (CSS `-wrap`/`-nowrap`
+    class on the content; the lazy view wraps only the visible lines, scrolling
+    by source line) and fenced code in the interactive render. Toolbar labels
+    name their hotkey (`[ Raw (t) ]`, `[ Contents (c) ]`, `[ Wrap: on (w) ]`).
     The shared `_ToolbarButton.set_label` reflows (`refresh(layout=True)`) so a
     longer label like `[ Rendered ]` isn't clipped to the old width. Accepts a
     local `file_path` or

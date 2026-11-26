@@ -180,8 +180,8 @@ class TestMarkdownViewerContent:
         app = _Host()
         async with app.run_test():
             labels = {b.label.plain for b in app.query(_ToolbarButton)}
-            assert "[ Raw ]" in labels
-            assert "[ Contents ]" in labels
+            assert "[ Raw (t) ]" in labels
+            assert "[ Contents (c) ]" in labels
 
     async def test_raw_button_reflows_to_fit_longer_label(self):
         # Regression: set_label must reflow the width:auto pill, otherwise the
@@ -191,9 +191,9 @@ class TestMarkdownViewerContent:
             content = app.query_one(MarkdownViewerContent)
             content._toggle_raw()
             await pilot.pause()
-            assert content._raw_btn.label.plain == "[ Rendered ]"
-            # Pill is " [ Rendered ] " (14 cells); the region must fit it.
-            assert content._raw_btn.region.width >= 14
+            assert content._raw_btn.label.plain == "[ Rendered (t) ]"
+            # Pill is " [ Rendered (t) ] " (18 cells); the region must fit it.
+            assert content._raw_btn.region.width >= 18
 
 
 @pytest.mark.skipif(not PILLOW_AVAILABLE, reason="needs Pillow to decode images")
@@ -218,7 +218,7 @@ class TestInlineImages:
             assert len(app.query(_InlineImage)) == 1
             # No aggregated TOC for the composed renderer → no dead button.
             labels = {b.label.plain for b in app.query(_ToolbarButton)}
-            assert labels == {"[ Raw ]"}
+            assert labels == {"[ Raw (t) ]", "[ Wrap: on (w) ]"}
 
     async def test_toggle_toc_noop_without_viewer(self, tmp_path):
         _make_real_png(tmp_path / "pic.png")
@@ -426,3 +426,75 @@ class TestLazyTextView:
             view.action_scroll_page(1)
             await pilot.pause()
             assert view.scroll_offset.y > before
+
+    async def test_wrap_folds_long_line_into_rows(self):
+        src = TextSource("A" * 50 + "\nnext\n")
+        view = _LazyTextView(src)
+
+        class Host(App):
+            def compose(self):
+                yield view
+
+        app = Host()
+        async with app.run_test(size=(20, 10)) as pilot:
+            await pilot.pause()
+            view.wrap = True
+            await pilot.pause()
+            w = view.size.width
+            assert view.render_line(0).text.rstrip() == "A" * w
+            assert view.render_line(1).text.rstrip() == "A" * w
+            # the 50-char line spans ceil(50/w) rows; "next" follows it
+            rows = -(-50 // w)
+            assert view.render_line(rows).text.rstrip() == "next"
+            view.wrap = False
+            await pilot.pause()
+            assert view.render_line(1).text.rstrip() == "next"
+
+
+_LONG_SRC = "# T\n\n```\n" + "x" * 300 + "\n```\n"
+
+
+class TestWordWrap:
+    def test_command_and_default(self):
+        c = MarkdownViewerContent(text=_SRC, display_name="doc.md")
+        ids = {cmd.id: cmd.hotkey for cmd in c.get_commands()}
+        assert ids["markdown.toggle_wrap"] == "w"
+        assert c.wrap is True
+
+    async def test_toggle_wrap_updates_label_and_raw_width(self):
+        c = MarkdownViewerContent(text=_LONG_SRC, display_name="w.md")
+
+        class Host(App):
+            def compose(self):
+                yield c
+
+        app = Host()
+        async with app.run_test(size=(60, 20)) as pilot:
+            c._toggle_raw()
+            await pilot.pause()
+            assert c._wrap_btn.label.plain == "[ Wrap: on (w) ]"
+            # wrapped: no horizontal extent beyond the viewport
+            assert c._raw_view.virtual_size.width <= c._raw_view.size.width
+            c._toggle_wrap()
+            await pilot.pause()
+            assert c.wrap is False
+            assert c._wrap_btn.label.plain == "[ Wrap: off (w) ]"
+            assert c._raw_view.virtual_size.width >= 300
+
+    async def test_wrap_folds_fenced_code_in_render(self):
+        from textual.widgets._markdown import MarkdownFence
+
+        c = MarkdownViewerContent(text=_LONG_SRC, display_name="w.md")
+
+        class Host(App):
+            def compose(self):
+                yield c
+
+        app = Host()
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.pause()
+            fence = app.query_one(MarkdownFence)
+            assert fence.virtual_size.width <= fence.size.width
+            c._toggle_wrap()
+            await pilot.pause()
+            assert fence.virtual_size.width > fence.size.width
