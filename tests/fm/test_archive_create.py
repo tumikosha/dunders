@@ -141,7 +141,7 @@ async def test_pack_dialog_format_level_and_filter(tmp_path):
         assert dialog.get_value() == "proj.zip"
         assert dialog.fmt == "zip" and dialog.level == 5
         assert dialog._exclude_input.value == DEFAULT_PACK_EXCLUDE \
-            == ".*;-.gitignore;venv*;myvenv*"
+            == ".*;-.gitignore;venv*;myvenv*;-.dockerignore;-.env.example"
         assert dialog.exclude_masks == ()          # off until ticked
         dialog._format.focus()
         await pilot.press("right")                 # -> 7z
@@ -160,9 +160,12 @@ async def test_pack_dialog_format_level_and_filter(tmp_path):
         dialog._exclude_on.focus()
         await pilot.press("space")
         await pilot.pause()
-        assert dialog.exclude_masks == (".*", "-.gitignore", "venv*", "myvenv*")
+        assert dialog.exclude_masks == (
+            ".*", "-.gitignore", "venv*", "myvenv*", "-.dockerignore", "-.env.example")
         dialog.action_submit()
         await _settle(pilot)
+        from dunders.config.user_config import get_exclude_history
+        assert get_exclude_history() == [DEFAULT_PACK_EXCLUDE]  # remembered
         with zipfile.ZipFile(src / "proj.zip") as zf:
             assert sorted(zf.namelist()) == ["proj/.gitignore", "proj/main.py"]
             assert zf.getinfo("proj/main.py").compress_type == zipfile.ZIP_DEFLATED

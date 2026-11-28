@@ -29,7 +29,9 @@ from dunders.fm.actions import SKIP_SAME_SIZE, CopyStatus
 from dunders.fm.exclude import (
     DEFAULT_EXCLUDE, DEFAULT_PACK_EXCLUDE, parse_exclude_masks,
 )
+from dunders.config.user_config import get_exclude_history, remember_exclude
 from dunders.fm.file_entry import format_size
+from dunders.fm.history_input import HistoryInput
 from dunders.windowing.content import WindowContent
 from dunders.windowing.helpers import ModalWindow
 from dunders.windowing.palette import Palette
@@ -161,6 +163,23 @@ class ShadowButton(Widget):
 
     def action_press(self) -> None:
         self.post_message(ShadowButton.Pressed(self))
+
+
+def _exclude_history_input(default: str, input_id: str) -> HistoryInput:
+    """The "Exclude names matching" field of the copy/move and pack dialogs.
+
+    Prefilled with the last mask used (or ``default`` before there is any
+    history); the drop-down offers the remembered masks plus ``default`` so
+    the stock mask is always one pick away. Recorded on submit by
+    :func:`remember_exclude`.
+    """
+    history = get_exclude_history()
+    return HistoryInput(
+        value=history[0] if history else default,
+        choices=[*history, default],
+        placeholder="e.g. node_modules;*.pyc;-.gitignore",
+        input_id=input_id,
+    )
 
 
 class FocusChainMixin:
@@ -704,7 +723,7 @@ class CopyMoveDialog(FocusChainMixin, Container, WindowContent):
         margin-top: 1;
     }
     CopyMoveDialog #cm-exclude {
-        margin: 0 1;
+        margin: 0;
         height: 1;
         padding: 0 1;
         border: none;
@@ -785,11 +804,8 @@ class CopyMoveDialog(FocusChainMixin, Container, WindowContent):
         self._input = Input(value=initial, id="cm-input")
         # Prefilled but inert until the checkbox is ticked: the common case is
         # "skip dotfiles, keep .gitignore", and a "-" prefix marks an exception.
-        self._exclude_input = Input(
-            value=DEFAULT_EXCLUDE,
-            placeholder="e.g. node_modules;*.pyc;-.gitignore",
-            id="cm-exclude",
-        )
+        self._exclude_box = _exclude_history_input(DEFAULT_EXCLUDE, "cm-exclude")
+        self._exclude_input = self._exclude_box.input
 
     @staticmethod
     def _auto_ok_hotkey(label: str) -> str:
@@ -818,7 +834,7 @@ class CopyMoveDialog(FocusChainMixin, Container, WindowContent):
             label_markup="Exclude names matching:",
             checked=False, id="cm-exclude-on",
         )
-        yield self._exclude_input
+        yield self._exclude_box
         if self._password_field:
             with Horizontal(id="cm-password-row", classes=self._password_row_class()):
                 yield Static("Password:", id="cm-password-label")
@@ -919,6 +935,7 @@ class CopyMoveDialog(FocusChainMixin, Container, WindowContent):
         self._input.focus()
 
     def action_submit(self) -> None:
+        remember_exclude(self._exclude_input.value)
         self.post_message(CopyMoveDialog.Submitted(self, self._input.value))
 
     def action_cancel(self) -> None:
@@ -1227,6 +1244,9 @@ class PackDialog(FocusChainMixin, Container, WindowContent):
         color: $text;
         border: none;
     }
+    PackDialog #pk-exclude {
+        margin: 0;
+    }
     PackDialog #pk-format, PackDialog #pk-exclude-on {
         margin-top: 1;
     }
@@ -1289,11 +1309,8 @@ class PackDialog(FocusChainMixin, Container, WindowContent):
         self._exclude_on = _PermCheckbox(
             label_markup="Exclude names matching:", checked=False,
             id="pk-exclude-on")
-        self._exclude_input = Input(
-            value=DEFAULT_PACK_EXCLUDE,
-            placeholder="e.g. node_modules;*.pyc;-.gitignore",
-            id="pk-exclude",
-        )
+        self._exclude_box = _exclude_history_input(DEFAULT_PACK_EXCLUDE, "pk-exclude")
+        self._exclude_input = self._exclude_box.input
         self._password_input = Input(
             password=True, placeholder="empty = no password", id="pk-password")
 
@@ -1305,7 +1322,7 @@ class PackDialog(FocusChainMixin, Container, WindowContent):
         yield self._format
         yield self._level
         yield self._exclude_on
-        yield self._exclude_input
+        yield self._exclude_box
         with Horizontal(id="pk-password-row"):
             yield Static("Password:", id="pk-password-label")
             yield self._password_input
@@ -1385,6 +1402,7 @@ class PackDialog(FocusChainMixin, Container, WindowContent):
             pass
 
     def action_submit(self) -> None:
+        remember_exclude(self._exclude_input.value)
         self.post_message(PackDialog.Submitted(self, self._input.value))
 
     def action_cancel(self) -> None:

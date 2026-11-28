@@ -61,3 +61,36 @@ def set_theme(name: str) -> bool:
     data = load_config()
     data["theme"] = name
     return save_config(data)
+
+
+#: How many past exclude masks the copy/pack dialogs keep.
+EXCLUDE_HISTORY_CAP = 20
+
+
+def get_exclude_history() -> list[str]:
+    """Past "Exclude names matching" values, newest first (``[]`` if none).
+
+    Shared by the copy/move and "Create archive…" dialogs: it is the same
+    field with the same mask syntax, so a mask typed in one is offered in the
+    other.
+    """
+    value = load_config().get("exclude_history")
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and v.strip()]
+
+
+def remember_exclude(mask: str) -> bool:
+    """Move ``mask`` to the top of the exclude history (dedup, capped).
+
+    A blank mask is not recorded. Returns False on an I/O error, like
+    :func:`save_config`.
+    """
+    mask = mask.strip()
+    if not mask:
+        return False
+    hist = [m for m in get_exclude_history() if m != mask]
+    hist.insert(0, mask)
+    data = load_config()
+    data["exclude_history"] = hist[:EXCLUDE_HISTORY_CAP]
+    return save_config(data)

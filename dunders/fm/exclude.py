@@ -31,12 +31,13 @@ import re
 __all__ = ["DEFAULT_EXCLUDE", "DEFAULT_PACK_EXCLUDE", "parse_exclude_masks", "split_masks", "is_excluded"]
 
 
-#: Prefilled into the copy/move dialog: skip dotfiles (but keep
-#: ``.gitignore``) and virtualenvs (``venv``, ``venv312``, …).
-DEFAULT_EXCLUDE = ".*;-.gitignore;venv*;"
+#: Prefilled into the copy/move dialog when there is no history yet: skip
+#: dotfiles (but keep ``.gitignore``), virtualenvs (``venv``, ``venv312``,
+#: ``myvenv``, …); ``.dockerignore`` and ``.env.example`` are kept too.
+DEFAULT_EXCLUDE = ".*;-.gitignore;venv*;myvenv*;-.dockerignore;-.env.example"
 
 #: Prefilled into "Create archive…" (off until its checkbox is ticked).
-DEFAULT_PACK_EXCLUDE = ".*;-.gitignore;venv*;myvenv*"
+DEFAULT_PACK_EXCLUDE = DEFAULT_EXCLUDE
 
 
 def parse_exclude_masks(text: str) -> tuple[str, ...]:
