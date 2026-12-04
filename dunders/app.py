@@ -711,6 +711,41 @@ class DundersApp(App):
             yield self.command_line
             yield self.status_bar
 
+    def _start_hangup_watch(self) -> None:
+        """Exit when the terminal hangs up, even if SIGHUP never arrives.
+
+        See :mod:`dunders.hangup`: with SIGHUP ignored or not delivered, a
+        closed terminal leaves Textual's input thread
+        spinning at 100% CPU forever. Unsaved buffers are lost on this path,
+        exactly as they are when SIGHUP kills the process.
+        """
+        from dunders.hangup import stdin_tty_fd, tty_hung_up
+
+        if self.is_headless:
+            return
+        fd = stdin_tty_fd()
+        if fd is None:
+            return
+
+        def check() -> None:
+            if tty_hung_up(fd):
+                self._exit_after_hangup()
+
+        self.set_interval(1.0, check, name="hangup-watch")
+
+    def _exit_after_hangup(self) -> None:
+        import threading
+
+        if getattr(self, "_hangup_exiting", False):
+            return
+        self._hangup_exiting = True
+        # Not action_quit: its ConfirmDialog would wait on a terminal that is
+        # gone. If shutdown itself wedges on the dead tty, force the exit.
+        timer = threading.Timer(3.0, os._exit, args=(129,))
+        timer.daemon = True
+        timer.start()
+        self.exit(return_code=129)
+
     def on_mount(self) -> None:
         assert self.desktop is not None and self.menu_bar is not None
         # Attach the running event loop to the LLM service so worker threads can
@@ -723,6 +758,7 @@ class DundersApp(App):
             pass
         # Clean any viewer-member temps orphaned by a previous crash.
         self._sweep_scratch()
+        self._start_hangup_watch()
         self.manager = WindowManager(self.desktop)
         # Re-tile panels / refill cascade editors whenever the desktop is
         # resized. Hooked on the Desktop (not App.on_resize) because there
