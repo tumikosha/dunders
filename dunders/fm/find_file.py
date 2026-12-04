@@ -292,11 +292,22 @@ def walk(
             return
 
         with it:
-            for entry in it:
+            while True:
                 _check_cancelled(cancel_event)
+                # next() can fail too (EACCES/EIO mid-listing); an escaping
+                # error would kill the worker and with it the whole app.
+                try:
+                    entry = next(it)
+                except StopIteration:
+                    break
+                except OSError:
+                    break
                 try:
                     is_symlink = entry.is_symlink()
                     is_dir = entry.is_dir(follow_symlinks=options.follow_symlinks)
+                    # Only regular files are content-searched: reading a FIFO,
+                    # socket or device (/dev/tty, /dev/stderr) blocks forever.
+                    is_regular = not is_dir and entry.is_file()
                 except OSError:
                     continue
 
@@ -323,6 +334,8 @@ def walk(
                     ):
                         continue
                     if options.contains:
+                        if not is_regular:
+                            continue
                         if not _content_matches(
                             child,
                             options.contains,

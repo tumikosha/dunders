@@ -3621,7 +3621,10 @@ class DundersApp(App):
         panel = self._active_panel()
         if panel is None or self.desktop is None:
             return
-        parent = target.parent if target.is_file() else target
+        is_file = self._result_is_file(target)
+        if is_file is None:
+            return
+        parent = target.parent if is_file else target
         try:
             panel._change_cwd(parent)
         except OSError:
@@ -3634,16 +3637,28 @@ class DundersApp(App):
         panel.refresh()
         self._close_results_window(event.content)
 
+    def _result_is_file(self, path: Path) -> bool | None:
+        """``path.is_file()`` for a Find result; None (and a notice) if unstattable.
+
+        On Python <= 3.13 ``is_file()`` raises PermissionError rather than
+        returning False, and an error escaping a message handler ends the app.
+        """
+        try:
+            return path.is_file()
+        except OSError as exc:
+            self.notify(f"Cannot access {path}: {exc.strerror or exc}", severity="error")
+            return None
+
     def on_search_results_content_view_requested(
         self, event: SearchResultsContent.ViewRequested
     ) -> None:
-        if event.path.is_file():
+        if self._result_is_file(event.path):
             self._open_editor_window(event.path, read_only=True)
 
     def on_search_results_content_edit_requested(
         self, event: SearchResultsContent.EditRequested
     ) -> None:
-        if event.path.is_file():
+        if self._result_is_file(event.path):
             self._open_editor_window(event.path, read_only=False)
 
     def on_search_results_content_stop_requested(

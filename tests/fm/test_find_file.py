@@ -354,3 +354,54 @@ def test_exclude_exception_applies_to_path_patterns(tmp_path):
         _opts(("*.py",), exclude_masks=("*.py", "-src/*.py")),
     )
     assert sorted(str(p.relative_to(tmp_path)) for p in res.matches) == ["src/a.py"]
+
+
+def test_walk_contains_skips_fifo_instead_of_blocking(tmp_path: Path):
+    """Content search must not open FIFOs/devices: the read blocks forever."""
+    if not hasattr(os, "mkfifo"):
+        return
+    (tmp_path / "a.txt").write_text("needle")
+    os.mkfifo(tmp_path / "pipe")
+    out: list = []
+    t = threading.Thread(
+        target=lambda: out.append(walk(tmp_path, _opts(contains="needle"))),
+        daemon=True,
+    )
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive(), "content search blocked on a FIFO"
+    assert [p.name for p in out[0].matches] == ["a.txt"]
+
+
+def test_walk_survives_scandir_iterator_error(tmp_path: Path, monkeypatch):
+    """An OSError from scandir's next() must not escape and kill the worker."""
+    import dunders.fm.find_file as ff
+
+    (tmp_path / "a.txt").write_text("x")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "b.txt").write_text("x")
+    real_scandir = os.scandir
+
+    class _Failing:
+        def __init__(self, path):
+            self._it = real_scandir(path)
+            self._fail = Path(path) == sub
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._it.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self._fail:
+                raise PermissionError(13, "Permission denied", str(sub))
+            return next(self._it)
+
+    monkeypatch.setattr(ff.os, "scandir", _Failing)
+    result = walk(tmp_path, _opts(masks=("*.txt",)))
+    assert [p.name for p in result.matches] == ["a.txt"]
