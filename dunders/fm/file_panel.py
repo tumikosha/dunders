@@ -645,6 +645,65 @@ class FilePanel(WindowContent):
         self.selection.clear()
         self._update_subtitle()
 
+    def select_by_mask(self, text: str, *, select: bool = True) -> int:
+        """Select (or unselect) the entries whose name matches ``text``.
+
+        mc's Gray+/Gray- "Select group". ``text`` is one or more fnmatch masks
+        split like the copy-exclusion field (``;``, ``,`` or spaces), matched
+        **case-insensitively** — selecting is reversible, so the forgiving match
+        is the useful one (unlike exclusion, see :mod:`dunders.fm.exclude`).
+        A mask ending in ``/`` matches directories only; every other mask
+        matches files only (mc's "Files only" default), so ``*`` picks every
+        file and ``*/`` every folder. A ``-`` prefix is an exception, as in the
+        exclusion field: ``*;-*.log`` is every file except logs. ``..`` is never
+        touched. Returns how many entries changed state.
+        """
+        import fnmatch
+
+        from dunders.fm.exclude import parse_exclude_masks, split_masks
+
+        drop, keep = split_masks(parse_exclude_masks(text))
+
+        def _hit(name: str, is_dir: bool, masks: tuple[str, ...]) -> bool:
+            low = name.lower()
+            for m in masks:
+                want_dir = m.endswith("/")
+                pat = (m[:-1] if want_dir else m).lower()
+                if pat and want_dir == is_dir and fnmatch.fnmatchcase(low, pat):
+                    return True
+            return False
+
+        changed = 0
+        for e in self.entries:
+            if e.is_parent:
+                continue
+            if not _hit(e.name, e.is_dir, drop) or _hit(e.name, e.is_dir, keep):
+                continue
+            if select and e.loc not in self.selection:
+                self.selection.add(e.loc)
+                changed += 1
+            elif not select and e.loc in self.selection:
+                self.selection.remove(e.loc)
+                changed += 1
+        if changed:
+            self._update_subtitle()
+            self.post_message(FilePanel.SelectionChanged(self))
+            self.refresh()
+        return changed
+
+    def invert_selection(self) -> None:
+        """mc's Gray*: flip the selection of every file (folders untouched)."""
+        for e in self.entries:
+            if e.is_parent or e.is_dir:
+                continue
+            if e.loc in self.selection:
+                self.selection.remove(e.loc)
+            else:
+                self.selection.add(e.loc)
+        self._update_subtitle()
+        self.post_message(FilePanel.SelectionChanged(self))
+        self.refresh()
+
     def _selection_summary(self) -> str | None:
         """Bottom-border text for the current selection, or None when empty.
 
@@ -2138,6 +2197,11 @@ class FilePanel(WindowContent):
             WindowCommand(id="panel.chmod",  label="Chmod",  handler=_bind("chmod"), hotkey="ctrl+a"),
             WindowCommand(id="panel.pack",   label="Create archive…", handler=_bind("pack")),
             WindowCommand(id="panel.find_file", label="Find file…", handler=_bind("find_file"), hotkey="alt+f7"),
+            # "+", "-", "*" reach these via app.on_key (printable keys go to the
+            # command line otherwise), so the hotkeys here are display-only.
+            WindowCommand(id="panel.select_group", label="Select group…", handler=_bind("select_group"), hotkey_label="+"),
+            WindowCommand(id="panel.unselect_group", label="Unselect group…", handler=_bind("unselect_group"), hotkey_label="-"),
+            WindowCommand(id="panel.invert_selection", label="Invert selection", handler=_bind("invert_selection"), hotkey_label="*"),
             WindowCommand(id="panel.toggle_hidden", label="Show hidden files", handler=_bind("toggle_hidden"), hotkey="alt+full_stop"),
         ]
         try:

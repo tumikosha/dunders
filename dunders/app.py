@@ -323,6 +323,14 @@ class DunderPasswordRequest:
 
 
 @dataclass(frozen=True)
+class SelectGroupRequest:
+    """Routes the "Select/Unselect group" mask prompt back to its panel."""
+
+    panel: "FilePanel"
+    select: bool
+
+
+@dataclass(frozen=True)
 class MkdirRequest:
     parent_loc: VfsPath
 
@@ -636,6 +644,8 @@ class DundersApp(App):
         # Saved before opening a modal dialog so _close_modal returns focus
         # to the panel the user was on, not always to panel-left.
         self._pre_modal_panel_id: str | None = None
+        # Last "Select group" mask, prefilled next time (mc keeps it too).
+        self._select_group_mask: str = "*"
         # TV-style command dispatcher: focused window's content publishes
         # commands; this app routes hotkeys + menu items through them.
         self.command_registry: CommandRegistry = CommandRegistry()
@@ -1189,6 +1199,14 @@ class DundersApp(App):
             # Removing the modal (whose Input had focus) schedules a deferred
             # focus reset to a panel; defer ours so it lands last on the viewer.
             self.call_after_refresh(self._refocus_content_window, ctx.content)
+            return
+        if isinstance(ctx, SelectGroupRequest):
+            self._close_modal(event.dialog)
+            if event.value.strip():
+                self._select_group_mask = event.value.strip()
+                n = ctx.panel.select_by_mask(event.value, select=ctx.select)
+                if not n:
+                    self.notify("No matching files.", timeout=2)
             return
         if isinstance(ctx, OpenFileRequest):
             self._close_modal(event.dialog)
@@ -1759,6 +1777,10 @@ class DundersApp(App):
                 MenuItem(command_id="panel.delete"),
                 MenuItem(command_id="panel.pack"),
                 MenuItem(command_id="panel.find_file"),
+                MenuSeparator(),
+                MenuItem(command_id="panel.select_group"),
+                MenuItem(command_id="panel.unselect_group"),
+                MenuItem(command_id="panel.invert_selection"),
                 MenuSeparator(),
                 MenuItem(label="Edit file associations…", command_id="assoc.edit"),
             ]),
@@ -3522,6 +3544,37 @@ class DundersApp(App):
         self.call_after_refresh(dialog.focus_input)
 
     # --- Find file ---------------------------------------------------------
+
+    def action_select_group(self) -> None:
+        self._prompt_select_group(select=True)
+
+    def action_unselect_group(self) -> None:
+        self._prompt_select_group(select=False)
+
+    def _prompt_select_group(self, *, select: bool) -> None:
+        """mc's Gray+/Gray-: ask for a mask, then (un)select matching entries
+        in the active panel (see ``FilePanel.select_by_mask``)."""
+        if self._has_active_modal():
+            return
+        panel = self._active_panel()
+        if panel is None or self.desktop is None:
+            return
+        self._remember_active_panel_id()
+        title = "Select group" if select else "Unselect group"
+        dialog = InputDialog(
+            "Mask (*.py;*.txt, dir/ for folders, -mask = except):",
+            initial=self._select_group_mask,
+            context=SelectGroupRequest(panel=panel, select=select),
+        )
+        show_modal(self.desktop, dialog, title=title, size=(60, 5))
+        self.call_after_refresh(dialog.focus_input)
+
+    def action_invert_selection(self) -> None:
+        if self._has_active_modal():
+            return
+        panel = self._active_panel()
+        if panel is not None:
+            panel.invert_selection()
 
     def action_find_file(self) -> None:
         """Open the Far-style Find file dialog. Search starts when user
@@ -5533,6 +5586,14 @@ class DundersApp(App):
             and self.command_line is not None
         ):
             ch = getattr(event, "character", None)
+            # mc: with an empty command line, + / - / * (main row or keypad)
+            # select a group, unselect a group, invert the selection.
+            if ch in ("+", "-", "*") and not self.command_line._input.value:
+                event.stop()
+                {"+": self.action_select_group,
+                 "-": self.action_unselect_group,
+                 "*": self.action_invert_selection}[ch]()
+                return
             if ch is not None and len(ch) == 1 and ch.isprintable():
                 inp = self.command_line._input
                 inp.value = inp.value + ch
