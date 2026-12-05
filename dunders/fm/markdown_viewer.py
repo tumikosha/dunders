@@ -672,6 +672,7 @@ class _LazyTextView(ScrollView):
         self._source = source
         self._wrap = wrap
         self._wrap_cache: tuple[tuple, list[Text]] | None = None
+        self._text_width = 1
         self._resize_canvas()
 
     @property
@@ -702,13 +703,42 @@ class _LazyTextView(ScrollView):
         rows = max(1, self._source.line_count())
         if self._wrap:
             # Wrapped: scroll by source line (the top row is always the start of
-            # a line), no horizontal extent. The extra height-1 rows let the
-            # last line reach the top so its wrapped tail is always reachable.
-            self.virtual_size = Size(
-                max(1, self.size.width), rows + max(0, self.size.height - 1)
-            )
+            # a line), no horizontal extent. The canvas ends where the last
+            # screen begins, so End / PgDown stop with the end of the text at
+            # the bottom instead of scrolling it to the top of an empty screen.
+            # Text wraps to the columns left of the vertical scrollbar: a
+            # canvas as wide as the widget hid two columns under the bar and
+            # summoned a horizontal one that ate the bottom row.
+            width = max(1, self.size.width)
+            top = self._last_screen_top(width)
+            if top > 0:
+                width = max(1, width - self.scrollbar_size_vertical)
+                top = self._last_screen_top(width)
+            self._text_width = width
+            self.virtual_size = Size(width, top + max(0, self.size.height))
         else:
             self.virtual_size = Size(max(1, self._longest_sampled()), rows)
+
+    def _last_screen_top(self, width: int) -> int:
+        """Topmost source line of the last screen: the earliest line from
+        which the rest of the text fits in the viewport once wrapped to
+        ``width``. Only the last few lines are wrapped, so this stays cheap
+        at any size."""
+        count = self._source.line_count()
+        height = self.size.height
+        if count == 0 or width <= 0 or height <= 0:
+            return max(0, count - 1)
+        console = self.app.console
+        used = 0
+        top = count
+        while top > 0:
+            line = self._source.line(top - 1)[: width * height]
+            used += len(Text(line).wrap(console, width, overflow="fold")) if line else 1
+            if used > height:
+                break
+            top -= 1
+        # A last line taller than the screen still gets its own top.
+        return min(top, count - 1)
 
     def _longest_sampled(self) -> int:
         # Width from a small prefix sample; horizontal scroll covers the rest.
@@ -719,7 +749,7 @@ class _LazyTextView(ScrollView):
         source line at the scroll offset. Only visible lines are wrapped; a
         line is clipped to ``width*height`` chars first so a giant one-line
         file can't stall the wrap."""
-        width = max(1, self.size.width)
+        width = max(1, self._text_width)
         height = max(1, self.size.height)
         top = int(self.scroll_offset.y)
         count = self._source.line_count()
@@ -744,9 +774,9 @@ class _LazyTextView(ScrollView):
         if self._wrap:
             rows = self._wrapped_rows()
             if y >= len(rows):
-                return Strip([]).adjust_cell_length(self.size.width, self.rich_style)
+                return Strip([]).adjust_cell_length(self._text_width, self.rich_style)
             strip = Strip(rows[y].render(self.app.console))
-            return strip.adjust_cell_length(self.size.width, self.rich_style)
+            return strip.adjust_cell_length(self._text_width, self.rich_style)
         idx = int(self.scroll_offset.y) + y
         if idx < 0 or idx >= self._source.line_count():
             return Strip([])

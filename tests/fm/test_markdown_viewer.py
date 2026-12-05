@@ -498,3 +498,65 @@ class TestWordWrap:
             c._toggle_wrap()
             await pilot.pause()
             assert fence.virtual_size.width > fence.size.width
+
+
+class TestLazyTextViewEndOfDocument:
+    """End / PgDown in the wrapped lazy view stop at the last full screen.
+
+    The canvas used to be ``rows + height - 1`` tall, so End scrolled the
+    last line to the top and left an almost empty screen below it.
+    """
+
+    @staticmethod
+    def _host(view):
+        class Host(App):
+            def compose(self):
+                yield view
+
+        return Host()
+
+    @staticmethod
+    def _visible(view) -> list[str]:
+        return [view.render_line(y).text.rstrip() for y in range(view.size.height)]
+
+    async def test_end_shows_a_full_last_screen(self):
+        src = TextSource("".join(f"line {i}\n" for i in range(100)))
+        view = _LazyTextView(src, wrap=True)
+        async with self._host(view).run_test(size=(40, 10)) as pilot:
+            await pilot.pause()
+            view.focus()
+            await pilot.press("end")
+            await pilot.pause()
+            rows = self._visible(view)
+            assert rows[-1] == "line 99", rows
+            assert all(r for r in rows[:-1]), rows
+
+    async def test_page_down_never_passes_the_last_screen(self):
+        src = TextSource("".join(f"line {i}\n" for i in range(100)))
+        view = _LazyTextView(src, wrap=True)
+        async with self._host(view).run_test(size=(40, 10)) as pilot:
+            await pilot.pause()
+            view.focus()
+            for _ in range(30):
+                await pilot.press("pagedown")
+            await pilot.pause()
+            rows = self._visible(view)
+            assert all(r for r in rows[:-1]), rows
+
+    async def test_wrapped_tail_of_last_line_stays_reachable(self):
+        text = "".join(f"line {i}\n" for i in range(50)) + "B" * 75
+        src = TextSource(text)
+        view = _LazyTextView(src, wrap=True)
+        async with self._host(view).run_test(size=(20, 10)) as pilot:
+            await pilot.pause()
+            view.focus()
+            await pilot.press("end")
+            await pilot.pause()
+            rows = self._visible(view)
+            # Wraps left of the vertical scrollbar, not under it.
+            w = view.scrollable_content_region.width
+            assert w < view.size.width
+            assert rows[-2] == "B" * w, rows
+            tail = 75 - w * (75 // w) or w
+            assert rows[-1] == "B" * tail, rows
+            assert all(r for r in rows), rows
