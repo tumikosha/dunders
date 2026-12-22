@@ -189,6 +189,42 @@ NC-style panels and file ops, built on top of `windowing`.
   encrypted archive with no password is refused with one message. Known gap: a
   new *empty* archive created with a password forgets it on restart (nothing
   encrypted inside yet to detect). 7z passwords: not supported.
+- Tar archives (`providers/tar_provider.py`, `TarProvider`, scheme `tar`, stdlib
+  `tarfile`, always registered). `FilePanel._ARCHIVE_SUFFIXES` enters `.tar`,
+  `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`/`.tbz`, `.tar.xz`/`.txz`; reads open with
+  `"r:*"` (compression sniffed from bytes), writes keep the archive's existing
+  compression (`_sniff_compression`). Member names are normalised to parts
+  (`./a/b` == `a/b`, leading `/` dropped); a name containing `..` is skipped —
+  never listed, never extracted, and `extractall` is never used. Full zip-style
+  write contract: F5 in (append-only, `FileExistsError` on a clash unless
+  `overwrite`), F4 edit, F7 (explicit dir entry), F8 (drops subtrees). A tar
+  header needs the size first, so `_TarMemberWriter` spools to a
+  `SpooledTemporaryFile` and lands the member on `close`: a new member in a
+  plain `.tar` is appended in place (mode `"a"`); everything else (compressed
+  archive, replace, delete) rewrites into a sibling temp file and `os.replace`s
+  it. Known cost: copying N files into a `.tar.gz` rewrites it N times.
+  `open_read` reuses one open `TarFile` per archive (`_SharedTar`, one reader at
+  a time, a concurrent reader opens its own) so extracting a compressed tar in
+  archive order is one forward pass instead of O(N²) re-decompression; any
+  write invalidates the index cache and retires the shared handle (the index
+  signature is `st_mtime_ns`+size, but a plain-tar append can keep the size —
+  record padding — so writes invalidate explicitly). `TarError`/`EOFError`/
+  `zlib.error`/`LZMAError` are re-raised as `OSError`, and a link whose target
+  is missing as `FileNotFoundError` (a raw `KeyError` would kill the app).
+  `_sniff_compression` confirms the magic by reading a header (a plain tar whose
+  first name starts with `BZh` stays plain). Rewrites (`_copy_member`) turn a
+  hardlink to a dropped/replaced member into a regular file with its data, and
+  sparse members into regular ones; a symlinked archive rewrites its target.
+  A writer leaving its `with` on an exception (Cancel) lands nothing, and the
+  engine's follow-up `_cleanup_partial` delete is skipped once
+  (`_spare_once`) so a member it would have replaced survives. `scan` is not
+  `slow` (runs on the UI thread): a multi-GB `.tar.gz` freezes while indexing.
+  `_pack_tar` aborts and removes the archive if a file shrinks after its header
+  is written (`_TarPackBroken`). `tar:<name>` (copy
+  dialog / `_` menu) creates an empty archive whose suffix picks the
+  compression (no tar suffix → `.tar`). Create archive… offers `tar.gz`,
+  `tar.xz`, `tar` (`actions._pack_tar`; `pack_paths(fmt="tar.bz2")` also works;
+  bz2 clamps level 0 to 1; no password row).
 - `line_source.py` — `LineSource`/`TextSource`/`MmapSource`: random-access lines
   without materialising the whole file (mmap + incremental newline index).
   Shared by the lazy CSV viewer and the lazy Markdown huge-file tier.

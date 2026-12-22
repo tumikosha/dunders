@@ -57,6 +57,7 @@ from dunders.fm.dialogs import (
     ConfirmDialog,
     CopyMoveDialog,
     PackDialog,
+    archive_name_for,
     DockerRunDialog,
     FindFileDialog,
     FolderStatsDialog,
@@ -1667,7 +1668,7 @@ class DundersApp(App):
         except PackageNotFoundError:
             # Not installed (running from a source checkout): fall back to the
             # version declared in pyproject.toml. Keep the two in sync.
-            ver = "0.2.2"
+            ver = "0.2.3"
         text = (
             "dunders\n\n"
             f"Version {ver}\n\n"
@@ -3929,8 +3930,7 @@ class DundersApp(App):
         name = event.value.strip()
         if not name:
             return
-        if not name.lower().endswith(f".{fmt}"):
-            name += f".{fmt}"
+        name = archive_name_for(name, fmt)
         self._run_pack(ctx.targets, ctx.base / name, ctx.base,
                        password=password, fmt=fmt, level=level, exclude=exclude)
 

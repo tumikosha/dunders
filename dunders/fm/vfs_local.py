@@ -151,11 +151,13 @@ def default_registry() -> VfsRegistry:
     """
     from dunders.fm.providers.ftp_provider import FtpProvider
     from dunders.fm.providers.sevenzip_provider import SevenZipProvider, find_7z
+    from dunders.fm.providers.tar_provider import TarProvider
     from dunders.fm.providers.zip_provider import ZipProvider
 
     reg = VfsRegistry()
     reg.register(LocalProvider())
     reg.register(ZipProvider())
+    reg.register(TarProvider())  # stdlib tarfile: always available
     reg.register(FtpProvider())  # network provider; opened via "_" menu / ftp: prefix
     # SFTP needs paramiko (optional dep); register only when it imports so the
     # "sftp:" scheme simply doesn't appear otherwise.

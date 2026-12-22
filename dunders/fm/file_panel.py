@@ -237,7 +237,11 @@ class FilePanel(WindowContent):
         return self.cwd_loc.display()
 
     # Filename suffix -> the VFS scheme that browses it as a directory tree.
-    _ARCHIVE_SUFFIXES = {".zip": "zip", ".7z": "7z"}
+    _ARCHIVE_SUFFIXES = {
+        ".zip": "zip", ".7z": "7z",
+        ".tar": "tar", ".tar.gz": "tar", ".tgz": "tar", ".tar.bz2": "tar",
+        ".tbz2": "tar", ".tbz": "tar", ".tar.xz": "tar", ".txz": "tar",
+    }
 
     def _archive_scheme_for(self, entry: FileEntry) -> str | None:
         """The archive scheme to enter for a local file, or None.

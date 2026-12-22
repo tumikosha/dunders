@@ -1214,11 +1214,40 @@ class _Cycler(Static):
         self.action_step(1)
 
 
+def strip_archive_suffix(name: str) -> str:
+    """``name`` without a known archive suffix (``.zip``, ``.7z``, any tar one
+    — ``.tar.gz``, ``.tgz``, …)."""
+    from dunders.fm.providers.tar_provider import TAR_SUFFIXES
+
+    low = name.lower()
+    for ext in (*(s for s, _ in TAR_SUFFIXES), ".zip", ".7z"):
+        if low.endswith(ext):
+            return name[: -len(ext)]
+    return name
+
+
+def archive_name_for(name: str, fmt: str) -> str:
+    """Archive filename for a typed ``name`` and a pack format: kept as is when
+    its suffix already means that format (``x.tgz`` for ``tar.gz``), otherwise
+    any archive suffix is swapped for ``.<fmt>``."""
+    from dunders.fm.providers.tar_provider import compression_for_name, looks_tar
+
+    low = name.lower()
+    if fmt == "tar" or fmt.startswith("tar."):
+        comp = fmt.partition(".")[2]
+        if looks_tar(name) and compression_for_name(name) == comp:
+            return name
+    elif low.endswith(f".{fmt}"):
+        return name
+    return f"{strip_archive_suffix(name)}.{fmt}"
+
+
 class PackDialog(FocusChainMixin, Container, WindowContent):
-    """"Create archive…": archive name, format (zip/7z), compression level,
+    """"Create archive…": archive name, format (zip/7z/tar.gz/tar.xz/tar),
+    compression level,
     an optional exclusion filter and — zip only — a password.
 
-    Switching the format swaps the name's ``.zip``/``.7z`` suffix. The
+    Switching the format swaps the name's ``.zip``/``.7z``/``.tar…`` suffix. The
     password row hides for 7z: the app cannot open encrypted 7z archives, so
     it never creates one."""
 
@@ -1389,12 +1418,7 @@ class PackDialog(FocusChainMixin, Container, WindowContent):
         if event.cycler is not self._format:
             return
         # Keep the name's suffix in step with the format.
-        name = self._input.value
-        for ext in (".zip", ".7z"):
-            if name.lower().endswith(ext):
-                name = name[: -len(ext)]
-                break
-        self._input.value = f"{name}.{self.fmt}"
+        self._input.value = f"{strip_archive_suffix(self._input.value)}.{self.fmt}"
         try:
             self.query_one("#pk-password-row").set_class(
                 self.fmt != "zip", "-hidden")

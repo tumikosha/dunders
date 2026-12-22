@@ -618,7 +618,7 @@ PACK_LEVELS: tuple[tuple[int, str], ...] = (
     (0, "Store"), (1, "Fastest"), (3, "Fast"),
     (5, "Normal"), (7, "Maximum"), (9, "Ultra"),
 )
-PACK_FORMATS: tuple[str, ...] = ("zip", "7z")
+PACK_FORMATS: tuple[str, ...] = ("zip", "7z", "tar.gz", "tar.xz", "tar")
 DEFAULT_PACK_LEVEL = 5
 
 
@@ -637,8 +637,9 @@ def pack_paths(
 ) -> OpResult:
     """Pack ``sources`` into a new archive ``dest_zip``.
 
-    ``fmt`` is ``"zip"`` (stdlib/pyzipper) or ``"7z"`` (the external 7-Zip
-    binary). ``level`` is a :data:`PACK_LEVELS` number; ``None`` keeps the
+    ``fmt`` is ``"zip"`` (stdlib/pyzipper), ``"7z"`` (the external 7-Zip
+    binary) or a tar flavour — ``"tar"``, ``"tar.gz"``, ``"tar.xz"``,
+    ``"tar.bz2"`` (stdlib tarfile; plain ``tar`` ignores ``level``). ``level`` is a :data:`PACK_LEVELS` number; ``None`` keeps the
     zip default (deflate level 6) / 7-Zip's Normal. A ``password``
     (blank/whitespace = none) AES-256-encrypts every zip member; 7z archives
     are never encrypted (the app cannot open encrypted 7z).
@@ -673,6 +674,11 @@ def pack_paths(
         return _pack_7z(sources, dest_zip, base=base, level=level,
                         exclude=exclude, on_progress=on_progress,
                         cancel_event=cancel_event, prog=prog)
+    if fmt == "tar" or fmt.startswith("tar."):
+        return _pack_tar(sources, dest_zip, comp=fmt.partition(".")[2],
+                         base=base, level=level, exclude=exclude,
+                         on_progress=on_progress, cancel_event=cancel_event,
+                         prog=prog)
 
     total = _count_entries(sources)
     counter = [0]
@@ -867,6 +873,137 @@ def _zip_add(zf: zipfile.ZipFile, fpath: Path, arc: str,
             dst.write(chunk)
             prog.chunk(len(chunk), zf.fp.tell())
     prog.file_done(zf.fp.tell())
+
+
+class _TarPackBroken(Exception):
+    """A member failed after its tar header was written; the archive is torn.
+    Deliberately not an OSError, so the per-source handler can't swallow it."""
+
+
+class _ProgressReader:
+    """File wrapper feeding the pack bar as ``tarfile.addfile`` pulls bytes,
+    and the place Cancel lands mid-file."""
+
+    def __init__(self, fh, prog: "_PackProgress | None", out,
+                 cancel_event: threading.Event | None) -> None:
+        self._fh, self._prog, self._out, self._cancel = fh, prog, out, cancel_event
+
+    def read(self, n: int = -1) -> bytes:
+        if _check_cancelled(self._cancel):
+            raise _Cancelled
+        data = self._fh.read(n)
+        if self._prog is not None and data:
+            self._prog.chunk(len(data), self._out.tell())
+        return data
+
+
+def _pack_tar(
+    sources: list[Path],
+    dest: Path,
+    *,
+    comp: str,
+    base: Path,
+    level: int | None,
+    exclude: tuple[str, ...],
+    on_progress: ProgressCallback | None,
+    cancel_event: threading.Event | None,
+    prog: "_PackProgress | None" = None,
+) -> OpResult:
+    """Create ``dest`` as a tar (``comp`` = ``""``/``gz``/``bz2``/``xz``) with
+    the stdlib. Same contract as the zip path: base-relative names, masks
+    applied while walking, empty directories kept, symlinks stored as links,
+    partial archive removed on cancel."""
+    import tarfile
+
+    result = OpResult()
+    kw: dict = {}
+    if comp in ("gz", "bz2") and level is not None:
+        kw["compresslevel"] = max(level, 1) if comp == "bz2" else level
+    elif comp == "xz" and level is not None:
+        kw["preset"] = level
+    total = _count_entries(sources)
+    counter = [0]
+
+    def _bump() -> None:
+        counter[0] += 1
+        if on_progress is not None:
+            on_progress(counter[0], total)
+
+    if on_progress is not None:
+        on_progress(0, total)
+
+    def _add(tf, raw, path: Path) -> None:
+        info = tf.gettarinfo(str(path), _arcname(path, base))
+        if info is None:
+            return  # socket or other type tar cannot store
+        if not info.isreg():
+            tf.addfile(info)
+            return
+        if prog is not None:
+            prog.file_start(str(path), info.size)
+        with open(path, "rb") as fh:
+            try:
+                tf.addfile(info, _ProgressReader(fh, prog, raw, cancel_event))
+            except OSError as e:
+                # The header (with its size) is already out: a short read
+                # (file shrank while packing) leaves every later member
+                # misaligned. The archive is unusable, so abort the pack.
+                raise _TarPackBroken(f"{path}: {e}") from e
+        if prog is not None:
+            prog.file_done(raw.tell())
+
+    try:
+        with open(dest, "xb") as raw, \
+                tarfile.open(fileobj=raw, mode=f"w:{comp}" if comp else "w",
+                             **kw) as tf:
+            if prog is not None:
+                prog.emit()
+            for src in sources:
+                if _check_cancelled(cancel_event):
+                    raise _Cancelled
+                try:
+                    if src.is_dir() and not src.is_symlink():
+                        _add(tf, raw, src)  # the directory entry itself
+                        for dirpath, dirnames, filenames in os.walk(src):
+                            if _check_cancelled(cancel_event):
+                                raise _Cancelled
+                            if exclude:
+                                dirnames[:] = [d for d in dirnames
+                                               if not is_excluded(d, exclude)]
+                                filenames = [f for f in filenames
+                                             if not is_excluded(f, exclude)]
+                            # os.walk lists symlinked dirs in dirnames but never
+                            # descends them; store those as links here.
+                            for d in dirnames:
+                                dp = Path(dirpath) / d
+                                _add(tf, raw, dp)
+                            for name in filenames:
+                                _add(tf, raw, Path(dirpath) / name)
+                                _bump()
+                    else:
+                        _add(tf, raw, src)
+                        _bump()
+                except _Cancelled:
+                    raise
+                except OSError as e:
+                    result.errors.append(OpError(path=src, reason=str(e)))
+        if on_progress is not None:
+            on_progress(total, total)
+        if prog is not None:
+            prog.finish(dest)
+        result.succeeded.append(dest)
+    except _Cancelled:
+        result.cancelled = True
+        dest.unlink(missing_ok=True)
+    except _TarPackBroken as e:
+        dest.unlink(missing_ok=True)
+        result.errors.append(OpError(path=dest, reason=str(e)))
+    except FileExistsError:
+        result.errors.append(OpError(path=dest, reason="destination already exists"))
+    except (OSError, tarfile.TarError) as e:
+        dest.unlink(missing_ok=True)
+        result.errors.append(OpError(path=dest, reason=str(e)))
+    return result
 
 
 def _pack_list(sources: list[Path], base: Path,
