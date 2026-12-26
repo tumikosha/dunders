@@ -51,6 +51,11 @@ class ConvertError(Exception):
     extra or empty output). Callers catch this one type and fall back."""
 
 
+class ChildSpawnError(OSError):
+    """The converter child process could not be started at all (as opposed to
+    starting and failing). Callers fall back to converting in-process."""
+
+
 class ConvertCancelled(ConvertError):
     """The user cancelled the conversion; the child process was killed. A
     subclass of :class:`ConvertError` so existing ``except ConvertError``
@@ -93,6 +98,69 @@ def _package_root() -> str:
     return str(Path(__file__).resolve().parents[2])
 
 
+def child_env() -> dict[str, str]:
+    """Environment for a ``python -m dunders…`` child: the package root is put
+    on ``PYTHONPATH`` so a source checkout imports too."""
+    env = dict(os.environ)
+    root = _package_root()
+    env["PYTHONPATH"] = (
+        root + os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else root
+    )
+    return env
+
+
+def run_child(
+    cmd: list[str],
+    *,
+    err_path: Path,
+    name: str,
+    cancel_event: "threading.Event | None" = None,
+    on_tick: "Callable[[], None] | None" = None,
+    poll: float = 0.15,
+) -> subprocess.Popen:
+    """Run ``cmd`` to completion, killable via ``cancel_event``.
+
+    stderr goes to ``err_path`` — a FILE, never a pipe: pdfminer is chatty and
+    nobody drains a pipe during the wait loop, which would deadlock the child.
+    ``on_tick`` is called on each poll (indeterminate progress). Raises
+    :class:`ConvertCancelled` after killing the child on cancel, and
+    :class:`ChildSpawnError` when the child cannot be spawned. Returns the finished
+    process; the caller checks ``returncode``."""
+    with err_path.open("wb") as err_file:
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_file,
+                env=child_env(),
+            )
+        except OSError as exc:
+            raise ChildSpawnError(str(exc)) from exc
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                proc.kill()
+                proc.wait()
+                raise ConvertCancelled(f"conversion of {name} cancelled")
+            if on_tick is not None:
+                on_tick()
+            try:
+                proc.wait(timeout=poll)
+            except subprocess.TimeoutExpired:
+                pass
+    return proc
+
+
+def child_error(proc: subprocess.Popen, err_path: Path) -> str:
+    """Last stderr line of a failed child, or ``exit N``."""
+    detail = ""
+    try:
+        detail = err_path.read_text("utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    return detail.splitlines()[-1] if detail else f"exit {proc.returncode}"
+
+
 def convert_to_markdown_subprocess(
     source: Path | bytes,
     name: str,
@@ -130,11 +198,6 @@ def convert_to_markdown_subprocess(
             src_path.write_bytes(bytes(source))  # type: ignore[arg-type]
         out_path = tmp / "out.md"
         err_path = tmp / "err.txt"
-        env = dict(os.environ)
-        root = _package_root()
-        env["PYTHONPATH"] = (
-            root + os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else root
-        )
         cmd = [
             sys.executable,
             "-m",
@@ -142,38 +205,13 @@ def convert_to_markdown_subprocess(
             str(src_path),
             str(out_path),
         ]
-        # stderr goes to a FILE, never a pipe: pdfminer is chatty and nobody
-        # drains a pipe during the wait loop, which would deadlock the child.
-        with err_path.open("wb") as err_file:
-            try:
-                proc = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=err_file,
-                    env=env,
-                )
-            except OSError:
-                return convert_to_markdown(source, name)
-            while proc.poll() is None:
-                if cancel_event is not None and cancel_event.is_set():
-                    proc.kill()
-                    proc.wait()
-                    raise ConvertCancelled(f"conversion of {name} cancelled")
-                if on_tick is not None:
-                    on_tick()
-                try:
-                    proc.wait(timeout=poll)
-                except subprocess.TimeoutExpired:
-                    pass
+        try:
+            proc = run_child(cmd, err_path=err_path, name=name,
+                             cancel_event=cancel_event, on_tick=on_tick, poll=poll)
+        except ChildSpawnError:
+            return convert_to_markdown(source, name)
         if proc.returncode != 0:
-            detail = ""
-            try:
-                detail = err_path.read_text("utf-8", errors="replace").strip()
-            except OSError:
-                pass
-            detail = detail.splitlines()[-1] if detail else f"exit {proc.returncode}"
-            raise ConvertError(detail)
+            raise ConvertError(child_error(proc, err_path))
         try:
             text = out_path.read_text("utf-8")
         except OSError as exc:

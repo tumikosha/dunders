@@ -147,6 +147,42 @@ NC-style panels and file ops, built on top of `windowing`.
     (`_convert_office_async`/`_finish_office`) behind a Converting… modal and
     falls back to the hex viewer on failure or a missing extra. `looks_office`
     is the pure extension sniffer.
+  - **PDF → Markdown files** (`fm/pdf_to_md.py`, File ▸ "Convert PDF to
+    Markdown…", command `pdf.to_md`, `app.action_pdf_to_markdown`): the local
+    `.pdf` under the cursor → `<name>.md` + `<stem>_images/` (stem made
+    link-safe by `assets_dir_name`: the viewer's image-line regex stops at
+    whitespace/`)`). markitdown can't place images (one blob, no positions), so
+    this walks pages with **pdfplumber** (comes with `[office]` via
+    `markitdown[pdf]`, which also brings Pillow + pypdfium2; guarded by
+    `PDFPLUMBER_AVAILABLE`) and orders each page's blocks by `top`: ruled
+    tables (`find_tables`, filtered by `_is_real_table` — `words_fit_cells`
+    rejects "tables" whose borders slice words, `looks_like_card_grid` rejects
+    sparse boxes of paragraphs; both happen on designed layouts) → Markdown
+    tables, text outside them via `outside_bbox`; a page with no ruled table
+    tries markitdown's private `_extract_form_content_from_words` (guarded
+    import, same output as F3) else `lines_to_paragraphs` (gap/size/list-item
+    splits, size-ratio `##`/`###` headings, de-hyphenation). Images are
+    **rendered** from their clamped bbox (`crop().to_image(150 dpi)`), never
+    decoded from raw streams; <24 pt boxes skipped, identical renders deduped
+    by hash. Vector charts are lost (labels come out as text); scans give one
+    image per page. Runs in a child (`python -m dunders.fm.pdf_to_md SRC
+    OUT_DIR NAME STATS`, via `doc_converter.run_child`, shared with the F3
+    path) writing into a `.dunders-pdf-*` scratch dir next to the target;
+    only success is moved into place (replacing an old `.md`/images folder
+    after a ConfirmDialog), Cancel kills it and leaves the destination alone.
+    `check_destination` (app *and* converter) refuses a dest that is a
+    directory, an images name that is a file/symlink, an images folder that
+    contains the PDF or holds anything but `pNNN-KK.png` files (it is replaced
+    wholesale; `a b.md`/`a_b.md` share one folder). `_commit` parks the old
+    images folder inside the scratch dir and rolls back on failure — nothing
+    is deleted until the new `.md` is in place. Boxes are clamped to
+    `page.bbox` (`clamp_bbox`), not `(0,0,w,h)`: an offset MediaBox gives
+    negative/shifted coordinates and pdfplumber's `crop`/`within_bbox` raise.
+    A page that still fails is skipped (`pages_failed`) with an inline note.
+    `run_child` raises `ChildSpawnError` only when `Popen` fails (both
+    converters then fall back in-process; the PDF one checks Cancel between
+    pages). Cancel is re-checked just before `_commit`; leftover
+    `.dunders-pdf-*` dirs older than an hour are swept on the next run.
   - `CsvViewerContent` is lazy: UTF-8/ASCII CSVs (`_make_csv_viewer` → `from_path`)
     use an mmap `_LineSource` with an *incremental* newline index (instant open at
     any size up to `_CSV_MMAP_SIZE_THRESHOLD` = 2 GiB; only visible rows parsed,

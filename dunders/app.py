@@ -116,9 +116,16 @@ from dunders.fm.image_viewer import ImageViewerContent, PILLOW_AVAILABLE, sniff_
 from dunders.fm.markdown_viewer import MarkdownViewerContent, looks_markdown
 from dunders.fm.doc_converter import (
     MARKITDOWN_AVAILABLE,
+    ConvertCancelled,
     ConvertError,
     convert_to_markdown_subprocess,
     looks_office,
+)
+from dunders.fm.pdf_to_md import (
+    PDFPLUMBER_AVAILABLE,
+    assets_dir_name,
+    check_destination,
+    convert_pdf_subprocess,
 )
 from dunders.fm import associations_loader
 from dunders.fm.associations import (
@@ -425,6 +432,21 @@ class ProviderActionConfirm:
 
     action: object
     targets: tuple  # VfsPath sequence; tuple to allow frozen dataclass
+
+
+@dataclass(frozen=True)
+class PdfToMarkdownRequest:
+    """InputDialog context: the value names the .md to write for ``src``."""
+
+    src: Path
+
+
+@dataclass(frozen=True)
+class PdfToMarkdownConfirm:
+    """ConfirmDialog context: overwrite ``dest`` (and its images folder)."""
+
+    src: Path
+    dest: Path
 
 
 @dataclass(frozen=True)
@@ -865,6 +887,8 @@ class DundersApp(App):
             ctx.content.cancel_event.set()
         elif isinstance(ctx, ProviderActionConfirm):
             self._do_provider_action(ctx.action, list(ctx.targets))
+        elif isinstance(ctx, PdfToMarkdownConfirm):
+            self._run_pdf_to_markdown(ctx.src, ctx.dest)
 
     def on_copy_move_dialog_submitted(
         self, event: CopyMoveDialog.Submitted
@@ -1225,6 +1249,10 @@ class DundersApp(App):
             self._close_modal(event.dialog)
             self._do_open_dunder(ctx.scheme, ctx.spec, password=event.value)
             return
+        if isinstance(ctx, PdfToMarkdownRequest):
+            self._close_modal(event.dialog)
+            self._pdf_to_markdown_target(ctx.src, event.value)
+            return
         if isinstance(ctx, FormSchemaPromptRequest):
             self._close_modal(event.dialog)
             self._open_form_source(Path(event.value).expanduser())
@@ -1379,6 +1407,8 @@ class DundersApp(App):
             WindowCommand(id="cmd.history", label="Command history…", handler=self.action_show_command_history, hotkey="alt+h"),
             WindowCommand(id="ai.settings", label="AI / LLM settings…", handler=self.action_ai_settings),
             WindowCommand(id="form.open", label="Form editor…", handler=self.action_form_open),
+            WindowCommand(id="pdf.to_md", label="Convert PDF to Markdown…",
+                          handler=self.action_pdf_to_markdown),
             WindowCommand(id="assoc.edit", label="Edit file associations…", handler=self.action_edit_associations),
             WindowCommand(id="panels.fullscreen", label="Panels Fullscreen", handler=self.action_panels_fullscreen, hotkey="ctrl+p"),
             WindowCommand(
@@ -1668,7 +1698,7 @@ class DundersApp(App):
         except PackageNotFoundError:
             # Not installed (running from a source checkout): fall back to the
             # version declared in pyproject.toml. Keep the two in sync.
-            ver = "0.2.3"
+            ver = "0.2.4"
         text = (
             "dunders\n\n"
             f"Version {ver}\n\n"
@@ -1759,6 +1789,7 @@ class DundersApp(App):
             Menu("File", [
                 MenuItem(command_id="app.open_file"),
                 MenuItem(label="Form editor…", command_id="form.open"),
+                MenuItem(label="Convert PDF to Markdown…", command_id="pdf.to_md"),
                 MenuSeparator(),
                 MenuItem(command_id="panel.new"),
                 MenuItem(command_id="panel.view"),
@@ -3543,6 +3574,110 @@ class DundersApp(App):
         )
         show_modal(self.desktop, dialog, title="Form editor", size=(60, 5))
         self.call_after_refresh(dialog.focus_input)
+
+    # --- PDF → Markdown ------------------------------------------------------
+
+    def action_pdf_to_markdown(self) -> None:
+        """File ▸ Convert PDF to Markdown… — the local .pdf under the cursor
+        becomes ``<stem>.md`` + ``<stem>_images/`` (tables and images kept).
+        Prompts for the destination, prefilled next to the PDF."""
+        if self._has_active_modal():
+            return
+        panel = self._active_panel()
+        if panel is None or self.desktop is None:
+            return
+        entry = (panel.entries[panel.cursor]
+                 if 0 <= panel.cursor < len(panel.entries) else None)
+        if (entry is None or entry.is_dir or entry.loc.scheme != "file"
+                or not entry.name.lower().endswith(".pdf")):
+            self.notify("Put the cursor on a local .pdf file", severity="warning")
+            return
+        if not PDFPLUMBER_AVAILABLE:
+            self.notify("PDF conversion needs the office extra: "
+                        "pip install 'dunders[office]'", severity="warning")
+            return
+        src = entry.loc.to_local()
+        self._remember_active_panel_id()
+        dialog = InputDialog(
+            "Write Markdown to (images go to <name>_images/):",
+            initial=str(src.with_suffix(".md")),
+            context=PdfToMarkdownRequest(src=src),
+        )
+        show_modal(self.desktop, dialog, title="PDF to Markdown", size=(72, 7))
+        self.call_after_refresh(dialog.focus_input)
+
+    def _pdf_to_markdown_target(self, src: Path, value: str) -> None:
+        """Resolve the typed destination; confirm before overwriting."""
+        raw = (value or "").strip()
+        if not raw:
+            return
+        dest = Path(raw).expanduser()
+        if not dest.is_absolute():
+            dest = src.parent / dest
+        if dest.suffix.lower() != ".md":
+            dest = dest.with_name(dest.name + ".md")
+        problem = check_destination(src, dest)
+        if problem:
+            self.notify(f"Cannot write {dest.name}: {problem}", severity="warning")
+            return
+        assets = dest.parent / assets_dir_name(dest.name)
+        if dest.exists() or assets.exists():
+            what = dest.name if dest.exists() else f"{assets.name}/"
+            if dest.exists() and assets.exists():
+                what = f"{dest.name} and {assets.name}/"
+            self._remember_active_panel_id()
+            dialog = ConfirmDialog(
+                prompt=f"Overwrite {what}?",
+                context=PdfToMarkdownConfirm(src=src, dest=dest),
+            )
+            show_modal(self.desktop, dialog, title="PDF to Markdown", size=(60, 9))
+            self.call_after_refresh(dialog.focus)
+            return
+        self._run_pdf_to_markdown(src, dest)
+
+    def _run_pdf_to_markdown(self, src: Path, dest: Path) -> None:
+        """Convert in a child process behind a Converting… modal (Cancel kills
+        it and leaves the destination untouched)."""
+        if self.desktop is None:
+            return
+        self._remember_active_panel_id()
+        progress = ProgressDialog(title=f"Converting {src.name}", total=0)
+        show_modal(self.desktop, progress, title="PDF to Markdown", size=(64, 9))
+        self.call_after_refresh(progress.focus)
+
+        def _tick() -> None:
+            self.call_from_thread(progress.set_progress, 0, 0)
+
+        def _worker() -> None:
+            stats = error = None
+            try:
+                stats = convert_pdf_subprocess(
+                    src, dest, cancel_event=progress.cancel_event, on_tick=_tick)
+            except ConvertError as exc:
+                error = exc
+            except OSError as exc:  # moving the result into place failed
+                error = exc
+            self.call_from_thread(self._finish_pdf_to_markdown,
+                                  progress, src, dest, stats, error)
+
+        self.run_worker(_worker, thread=True, exclusive=False, group="fileop")
+
+    def _finish_pdf_to_markdown(self, progress, src, dest, stats, error) -> None:
+        self._close_modal(progress)
+        if stats is None:
+            # A cancel is silent; anything else is reported. (A success is
+            # reported even if Cancel came too late: the files did change.)
+            if not isinstance(error, ConvertCancelled):
+                self.notify(f"Cannot convert {src.name}: {error}", severity="error")
+            return
+        msg = (f"{dest.name}: {stats.pages} page(s), {stats.tables} table(s), "
+               f"{stats.images} image(s)")
+        if stats.images_failed:
+            msg += f", {stats.images_failed} image(s) could not be rendered"
+        if stats.pages_failed:
+            msg += f", {stats.pages_failed} page(s) skipped"
+        self.notify(msg)
+        self._refresh_panels(focus_new=VfsPath.local(dest))
 
     # --- Find file ---------------------------------------------------------
 
