@@ -1126,6 +1126,43 @@ async def test_exit_yes_current_dir_returns_panel_dir(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [False, True])
+async def test_exit_current_dir_follows_the_right_panel(tmp_path, monkeypatch, stale):
+    """The dir comes from the panel the user is IN, not from panel-left.
+
+    The Quit dialog used to skip remembering the active panel, so closing it
+    refocused ``_pre_modal_panel_id or "panel-left"`` before ``_exit_dir``
+    read the "active" panel — the right panel's dir was never reported.
+    ``stale``: an earlier modal opened from the left panel left its id behind.
+    """
+    from dunders.windowing import Window
+
+    left_dir, right_dir = tmp_path / "left", tmp_path / "right"
+    left_dir.mkdir()
+    right_dir.mkdir()
+    monkeypatch.chdir(tmp_path)
+    app = DundersApp(launch_mode="fm", initial_path=str(tmp_path))
+    called = {}
+    async with app.run_test() as pilot:
+        await pilot.pause(); await pilot.pause()
+        left = app.desktop.query_one("#panel-left", Window).content
+        right = app.desktop.query_one("#panel-right", Window).content
+        left.cwd = left_dir
+        right.cwd = right_dir
+        if stale:
+            app._pre_modal_panel_id = "panel-left"
+        app._focus_panel("panel-right")
+        await pilot.pause()
+        assert app._active_panel() is right
+        app.exit = lambda *a, **k: called.setdefault("result", k.get("result"))
+        await pilot.press("f10")
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause(); await pilot.pause()
+    assert called == {"result": str(right_dir)}
+
+
+@pytest.mark.asyncio
 async def test_exit_current_dir_inside_archive_is_archive_dir(tmp_path, monkeypatch):
     import zipfile
     from dunders.core.vfs.locator import VfsPath

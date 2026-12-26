@@ -1698,7 +1698,7 @@ class DundersApp(App):
         except PackageNotFoundError:
             # Not installed (running from a source checkout): fall back to the
             # version declared in pyproject.toml. Keep the two in sync.
-            ver = "0.2.4"
+            ver = "0.2.5"
         text = (
             "dunders\n\n"
             f"Version {ver}\n\n"
@@ -5513,6 +5513,13 @@ class DundersApp(App):
             return
         if self._has_active_modal():
             return
+        # Read the directory NOW, while the panel the user is in still has
+        # focus. Closing the dialog refocuses _pre_modal_panel_id (or
+        # panel-left), so asking for the active panel afterwards reported the
+        # wrong one — "Yes, current dir" from the right panel landed in the
+        # left panel's directory.
+        self._remember_active_panel_id()
+        self._quit_current_dir = self._exit_dir()
         note = None
         if not self.shell_wrapper_active:
             note = (
@@ -5535,7 +5542,8 @@ class DundersApp(App):
         if event.choice is None:
             return
         if event.choice == QuitDialog.CURRENT:
-            self.exit(result=str(self._exit_dir()))
+            target = getattr(self, "_quit_current_dir", None) or self._exit_dir()
+            self.exit(result=str(target))
         else:
             self.exit(result=str(self.start_dir))
 
